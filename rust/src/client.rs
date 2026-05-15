@@ -151,14 +151,29 @@ enum AuthHeaderMode {
 
 impl OpenSecretClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self> {
+        Self::new_with_user_agent(
+            base_url,
+            format!("opensecret-rust/{}", env!("CARGO_PKG_VERSION")),
+        )
+    }
+
+    pub fn new_with_user_agent(
+        base_url: impl Into<String>,
+        user_agent: impl Into<String>,
+    ) -> Result<Self> {
         let base_url = base_url.into();
         let use_mock = base_url.contains("localhost")
             || base_url.contains("127.0.0.1")
             || base_url.contains("0.0.0.0")
             || base_url.contains("10.0.2.2");
 
+        let client = reqwest::Client::builder()
+            .user_agent(user_agent.into())
+            .build()
+            .map_err(|e| Error::Other(format!("failed to build reqwest client: {e}")))?;
+
         Ok(Self {
-            client: Client::new(),
+            client,
             base_url: base_url.trim_end_matches('/').to_string(),
             session_manager: SessionManager::new(),
             use_mock_attestation: use_mock,
@@ -167,14 +182,31 @@ impl OpenSecretClient {
     }
 
     pub fn new_with_api_key(base_url: impl Into<String>, api_key: String) -> Result<Self> {
+        Self::new_with_api_key_and_user_agent(
+            base_url,
+            api_key,
+            format!("opensecret-rust/{}", env!("CARGO_PKG_VERSION")),
+        )
+    }
+
+    pub fn new_with_api_key_and_user_agent(
+        base_url: impl Into<String>,
+        api_key: String,
+        user_agent: impl Into<String>,
+    ) -> Result<Self> {
         let base_url = base_url.into();
         let use_mock = base_url.contains("localhost")
             || base_url.contains("127.0.0.1")
             || base_url.contains("0.0.0.0")
             || base_url.contains("10.0.2.2");
 
+        let client = reqwest::Client::builder()
+            .user_agent(user_agent.into())
+            .build()
+            .map_err(|e| Error::Other(format!("failed to build reqwest client: {e}")))?;
+
         Ok(Self {
-            client: Client::new(),
+            client,
             base_url: base_url.trim_end_matches('/').to_string(),
             session_manager: SessionManager::new_with_api_key(api_key),
             use_mock_attestation: use_mock,
