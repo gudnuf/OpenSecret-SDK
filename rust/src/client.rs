@@ -552,6 +552,11 @@ impl OpenSecretClient {
             .await
     }
 
+    // Streaming SSE responses use reqwest's `bytes_stream`, which on
+    // wasm32 returns a `!Send` future — incompatible with the `+ Send`
+    // bounds these public APIs advertise. Wasm callers should reach for
+    // single-threaded variants in a future browser-targeted slice.
+    #[cfg(not(target_arch = "wasm32"))]
     async fn retry_encrypted_stream_call<T: Serialize + Clone>(
         &self,
         endpoint: &str,
@@ -1578,7 +1583,8 @@ impl OpenSecretClient {
             .await
     }
 
-    /// Creates a streaming chat completion
+    /// Creates a streaming chat completion (native-only — see retry_encrypted_stream_call note).
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn create_chat_completion_stream(
         &self,
         request: ChatCompletionRequest,
@@ -1656,6 +1662,7 @@ impl OpenSecretClient {
         Ok(Box::pin(event_stream))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn agent_chat_stream(
         &self,
         endpoint: String,
@@ -1864,6 +1871,7 @@ impl OpenSecretClient {
     }
 
     /// Sends a message to the main agent and returns a stream of SSE events.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn agent_chat(
         &self,
         input: &str,
@@ -1898,6 +1906,7 @@ impl OpenSecretClient {
     }
 
     /// Sends a message to a specific subagent and returns a stream of SSE events.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn subagent_chat(
         &self,
         id: Uuid,

@@ -1,6 +1,7 @@
 use crate::cbor::{self, Value as CborValue};
 use crate::error::{Error, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+#[cfg(not(target_arch = "wasm32"))]
 use ring::signature;
 use serde::{Deserialize, Serialize};
 use x509_parser::prelude::*;
@@ -434,23 +435,10 @@ impl AttestationVerifier {
         let tbs_cert = cert.tbs_certificate.as_ref();
         let signature = cert.signature_value.as_ref();
 
-        // Verify the signature using ring
-        let verification_alg = if sig_oid == "1.2.840.10045.4.3.3" {
-            &signature::ECDSA_P384_SHA384_ASN1
-        } else {
-            &signature::ECDSA_P256_SHA256_ASN1
-        };
-
-        let public_key = signature::UnparsedPublicKey::new(verification_alg, ec_point);
-
-        public_key
-            .verify(tbs_cert, signature)
-            .map(|_| true)
-            .map_err(|_| {
-                Error::AttestationVerificationFailed(
-                    "Certificate signature verification failed".to_string(),
-                )
-            })
+        // Native: ring (battle-tested). WASM: RustCrypto p256/p384 (pure Rust).
+        // ASN.1 (DER) signature encoding is used for X.509 cert signatures.
+        let is_p384 = sig_oid == "1.2.840.10045.4.3.3";
+        verify_ecdsa_asn1(ec_point, tbs_cert, signature, is_p384).map(|_| true)
     }
 
     fn verify_signature(
@@ -484,21 +472,11 @@ impl AttestationVerifier {
         // This follows the COSE specification for the data to be signed
         let sig_structure = create_sig_structure(protected, payload)?;
 
-        // For ECDSA P-384 with SHA-384 (which is what AWS Nitro uses)
-        // AWS Nitro uses raw signatures (r||s), not ASN.1 encoded
-        let public_key = signature::UnparsedPublicKey::new(
-            &signature::ECDSA_P384_SHA384_FIXED,
-            public_key_bytes,
-        );
-
-        // Verify the signature
-        public_key
-            .verify(&sig_structure, signature_bytes)
-            .map_err(|_| {
-                Error::AttestationVerificationFailed("Signature verification failed".to_string())
-            })?;
-
-        Ok(())
+        // For ECDSA P-384 with SHA-384 (which is what AWS Nitro uses).
+        // AWS Nitro uses raw signatures (r||s), NOT ASN.1 encoded — so we feed
+        // the "FIXED" (raw) variant on native, and reconstruct via the
+        // p384::ecdsa::Signature::from_slice path on wasm.
+        verify_ecdsa_p384_fixed(public_key_bytes, &sig_structure, signature_bytes)
     }
 
     fn verify_pcrs(
@@ -623,6 +601,90 @@ fn create_sig_structure(protected: &[u8], payload: &[u8]) -> Result<Vec<u8>> {
 
     // Encode to CBOR bytes
     cbor::to_vec(&sig_structure)
+}
+
+// --- ECDSA verification: native (ring) vs wasm (RustCrypto) ---
+
+#[cfg(not(target_arch = "wasm32"))]
+fn verify_ecdsa_asn1(
+    ec_point: &[u8],
+    message: &[u8],
+    signature_der: &[u8],
+    is_p384: bool,
+) -> Result<()> {
+    let alg = if is_p384 {
+        &signature::ECDSA_P384_SHA384_ASN1
+    } else {
+        &signature::ECDSA_P256_SHA256_ASN1
+    };
+    let public_key = signature::UnparsedPublicKey::new(alg, ec_point);
+    public_key.verify(message, signature_der).map_err(|_| {
+        Error::AttestationVerificationFailed(
+            "Certificate signature verification failed".to_string(),
+        )
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn verify_ecdsa_asn1(
+    ec_point: &[u8],
+    message: &[u8],
+    signature_der: &[u8],
+    is_p384: bool,
+) -> Result<()> {
+    use p256::ecdsa::signature::Verifier as _;
+    if is_p384 {
+        use p384::ecdsa::{Signature as P384Sig, VerifyingKey as P384Vk};
+        let vk = P384Vk::from_sec1_bytes(ec_point).map_err(|e| {
+            Error::AttestationVerificationFailed(format!("Invalid P-384 pubkey: {:?}", e))
+        })?;
+        let sig = P384Sig::from_der(signature_der).map_err(|e| {
+            Error::AttestationVerificationFailed(format!("Invalid P-384 DER sig: {:?}", e))
+        })?;
+        vk.verify(message, &sig).map_err(|_| {
+            Error::AttestationVerificationFailed(
+                "Certificate signature verification failed".to_string(),
+            )
+        })
+    } else {
+        use p256::ecdsa::{Signature as P256Sig, VerifyingKey as P256Vk};
+        let vk = P256Vk::from_sec1_bytes(ec_point).map_err(|e| {
+            Error::AttestationVerificationFailed(format!("Invalid P-256 pubkey: {:?}", e))
+        })?;
+        let sig = P256Sig::from_der(signature_der).map_err(|e| {
+            Error::AttestationVerificationFailed(format!("Invalid P-256 DER sig: {:?}", e))
+        })?;
+        vk.verify(message, &sig).map_err(|_| {
+            Error::AttestationVerificationFailed(
+                "Certificate signature verification failed".to_string(),
+            )
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn verify_ecdsa_p384_fixed(ec_point: &[u8], message: &[u8], signature_fixed: &[u8]) -> Result<()> {
+    let public_key =
+        signature::UnparsedPublicKey::new(&signature::ECDSA_P384_SHA384_FIXED, ec_point);
+    public_key.verify(message, signature_fixed).map_err(|_| {
+        Error::AttestationVerificationFailed("Signature verification failed".to_string())
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn verify_ecdsa_p384_fixed(ec_point: &[u8], message: &[u8], signature_fixed: &[u8]) -> Result<()> {
+    use p256::ecdsa::signature::Verifier as _;
+    use p384::ecdsa::{Signature as P384Sig, VerifyingKey as P384Vk};
+    let vk = P384Vk::from_sec1_bytes(ec_point).map_err(|e| {
+        Error::AttestationVerificationFailed(format!("Invalid P-384 pubkey: {:?}", e))
+    })?;
+    // ring's "FIXED" format is the raw 96-byte r||s for P-384.
+    let sig = P384Sig::from_slice(signature_fixed).map_err(|e| {
+        Error::AttestationVerificationFailed(format!("Invalid raw P-384 sig: {:?}", e))
+    })?;
+    vk.verify(message, &sig).map_err(|_| {
+        Error::AttestationVerificationFailed("Signature verification failed".to_string())
+    })
 }
 
 #[cfg(feature = "mock-attestation")]

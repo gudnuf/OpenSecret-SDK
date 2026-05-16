@@ -12,26 +12,20 @@ keywords = ["opensecret", "ai", "encryption", "nitro", "attestation"]
 categories = ["cryptography", "api-bindings", "web-programming"]
 
 [dependencies]
-# HTTP and async runtime
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2", "charset", "system-proxy"] }
-tokio = { version = "1.41", features = ["full"] }
-async-trait = "0.1"
-
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ciborium = "0.2"
 percent-encoding = "2.3"
 
-# Cryptography
+# Cryptography (wasm-clean RustCrypto stack)
 aes-gcm = "0.10"
 chacha20poly1305 = "0.10"
 x25519-dalek = { version = "2.0", features = ["static_secrets"] }
 hkdf = "0.12"
-p256 = { version = "0.13", features = ["ecdh", "pkcs8"] }
+p256 = { version = "0.13", features = ["ecdh", "ecdsa", "pkcs8"] }
 sha2 = "0.10"
 base64 = "0.22"
-ring = "0.17"  # For certificate validation
 hex = "0.4"  # For debug output
 
 # X.509 and certificate handling
@@ -39,7 +33,10 @@ x509-parser = "0.16"
 yasna = "0.5"
 
 # Utilities
-uuid = { version = "1.11", features = ["v4", "serde"] }
+async-trait = "0.1"
+# `js` feature is a no-op on native + provides JS RNG on wasm32 (required since
+# uuid 1.23 splits randomness into explicit per-target features).
+uuid = { version = "1.11", features = ["v4", "serde", "js"] }
 thiserror = "2.0"
 anyhow = "1.0"
 tracing = "0.1"
@@ -50,6 +47,31 @@ eventsource-stream = "0.2"
 futures = "0.3"
 pin-project = "1.1"
 bytes = "1.8"
+
+# --- Native target (non-wasm) ---
+# Full HTTP stack + native runtime + ring-backed cert verification.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2", "charset", "system-proxy"] }
+tokio = { version = "1.41", features = ["full"] }
+ring = "0.17"  # AWS Nitro cert chain verification (P-384/P-256 ECDSA)
+
+# --- WASM target (wasm32-unknown-unknown) ---
+# Browser fetch via reqwest, single-threaded tokio, getrandom→`js` for OsRng,
+# p384 (RustCrypto) instead of `ring` for attestation signature verification.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "charset"] }
+tokio = { version = "1.41", default-features = false, features = ["rt", "macros", "sync", "time"] }
+# Pull `getrandom` 0.2 transitively (via rand_core/p256) into the `js` backend
+# so OsRng works in browsers. Direct dep with the `js` feature is the supported
+# escape hatch per https://docs.rs/getrandom/#webassembly-support.
+getrandom = { version = "0.2", features = ["js"] }
+# Pure-Rust P-384 ECDSA used by attestation::verify_cert_signature on wasm
+# (AWS Nitro uses P-384 SHA-384; some chains use P-256 SHA-256).
+p384 = { version = "0.13", features = ["ecdsa"] }
+# Browser time + IndexedDB friendly clock — chrono already has wasm-bindgen
+# support gated via the `clock` feature, but be explicit.
+wasm-bindgen = "0.2"
+js-sys = "0.3"
 
 [dev-dependencies]
 tokio-test = "0.4"
